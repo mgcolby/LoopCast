@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>video-delay test</title>
+<style>
+  body { margin: 0; background: #222; font: 14px system-ui; color: #ddd; }
+  #player { position: relative; width: 640px; height: 360px; margin: 40px; }
+  video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  #controls { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; background: rgba(0,0,0,.5); }
+</style>
+</head>
+<body>
+<div id="player">
+  <video id="v" autoplay muted playsinline></video>
+  <div id="controls">controls overlay (must stay above the delayed picture)</div>
+</div>
+<script>
+  // Synthetic video source: a canvas whose colour encodes time, captured as a MediaStream.
+  // Red channel = (elapsed ms / 20) mod 256, so 1 s of delay shows as a 50-step red difference.
+  const src = document.createElement('canvas'); src.width = 320; src.height = 180;
+  const ctx = src.getContext('2d');
+  const t0 = performance.now();
+  window.__srcRedAt = (t) => Math.floor(((t - t0) / 20) % 256);
+  window.__redHistory = [];   // [{t, red}] what the source showed when
+  function paint() {
+    const now = performance.now();
+    const red = window.__srcRedAt(now);
+    ctx.fillStyle = `rgb(${red},40,200)`; ctx.fillRect(0, 0, src.width, src.height);
+    window.__redHistory.push({ t: now, red });
+    if (window.__redHistory.length > 2000) window.__redHistory.shift();
+    requestAnimationFrame(paint);
+  }
+  paint();
+  const stream = src.captureStream(30);
+  const v = document.getElementById('v');
+  v.srcObject = stream;
+  v.play().catch(() => {});
+</script>
+</body>
+</html>

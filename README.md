@@ -49,9 +49,26 @@ Sonos player's buffer, and you choose how much:
 Breaking up? Stop, raise Buffer one step, Start. If the speaker stops on its
 own, SonosCast restarts the stream automatically.
 
-Lip sync for video is not possible over WiFi; the Sonos is always behind. For
-local files, VLC and mpv can run audio ahead of video by the buffer amount.
-For perfect sync use the speaker's optical input with a USB-to-optical adapter.
+## Lip sync for video
+
+The Sonos is always a buffer's worth behind, and nothing can send audio before
+the laptop plays it. The fix is to hold the picture back by the same amount,
+so the sound leads the video on the laptop. Two ways:
+
+- **Browser video (YouTube, Twitch, most sites):** install the
+  [video-delay userscript](extras/video-delay.user.js) in
+  [Tampermonkey](https://www.tampermonkey.net/) or Violentmonkey. It redraws
+  the video's frames over the player a chosen delay later and leaves the
+  page's audio untouched. **Ctrl+Shift+Up / Down** nudge the delay in 0.1 s
+  steps while you watch (start at the Buffer value), **Ctrl+Shift+D** toggles
+  it. It remembers the setting per site. Limits: protected video (Netflix,
+  Prime, Disney+) can't be read into a canvas, so it leaves those alone; use
+  the site's own fullscreen button, not the browser's video fullscreen.
+- **Local files:** VLC (J / K keys) and mpv (`--audio-delay=-1.0`) run the
+  audio ahead of the picture by a chosen amount.
+
+Turn the laptop's own speakers down: they will be a second ahead of the
+picture.
 
 ## Things to know
 
@@ -106,6 +123,15 @@ build.bat                                                     # PyInstaller -> d
 The self-test prints how many seconds of audio the speaker had pulled when it
 reported PLAYING, which is the delay you'll hear, then a per-second timeline of
 sent versus expected audio.
+
+The userscript has an automated check that plays a time-coded synthetic video
+in a real Chromium (Edge or Chrome if installed, else Playwright's bundled
+build) and verifies alignment, stacking, delay accuracy and the hotkeys:
+
+```
+.venv\Scripts\pip install playwright
+.venv\Scripts\python extras	est	est_video_delay.py
+```
 
 ## Contributing
 

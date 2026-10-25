@@ -13,3 +13,6 @@ dist/
 
 # runtime
 sonoscast.log
+
+# test artefacts
+extras/test/*.png
