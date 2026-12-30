@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         LoopCast Video Delay
 // @namespace    https://github.com/mgcolby/LoopCast
-// @version      1.0.0
-// @description  Hold back the picture of any HTML5 video by a chosen delay so it lines up with audio that plays late on a Sonos or other wireless speaker. Ctrl+Shift+Up/Down adjusts in 100 ms steps, Ctrl+Shift+D toggles.
+// @version      1.1.0
+// @description  Lip sync for LoopCast: holds back the picture of any HTML5 video to match the audio playing late on your Sonos. Automatic while LoopCast is streaming (it asks the app how far behind the speaker is); Ctrl+Shift+Up/Down trims in 100 ms steps, Ctrl+Shift+D toggles.
 // @author       Michael Colby
 // @license      MIT
 // @match        *://*/*
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
+// @connect      localhost
 // @run-at       document-idle
 // @downloadURL  https://github.com/mgcolby/LoopCast/raw/main/extras/video-delay.user.js
 // @updateURL    https://github.com/mgcolby/LoopCast/raw/main/extras/video-delay.user.js
@@ -34,15 +36,27 @@ Limits
     if (!document.querySelector('video')) return;
   }
 
-  const STORE_MS = 'loopcast.videoDelayMs';
+  const STORE_MS = 'loopcast.videoDelayMs';      // manual delay (used when the app is not reachable)
+  const STORE_TRIM = 'loopcast.videoDelayTrim';  // your fine adjustment on top of the app's number
   const STORE_ON = 'loopcast.videoDelayOn';
   const MIN_MS = 0, MAX_MS = 5000, STEP_MS = 100, MAX_QUEUE_MS = 6000;
+  const APP_PORTS = [5555, 5556, 5557, 5558, 5559, 5560];
+  const POLL_MS = 2000;
 
   const load = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } };
   const save = (k, v) => { try { localStorage.setItem(k, String(v)); } catch { /* private mode */ } };
 
-  let delayMs = Math.min(MAX_MS, Math.max(MIN_MS, Number(load(STORE_MS, 1000)) || 0));
+  let manualMs = Math.min(MAX_MS, Math.max(MIN_MS, Number(load(STORE_MS, 1000)) || 0));
+  let trimMs = Number(load(STORE_TRIM, 0)) || 0;
   let enabled = load(STORE_ON, '1') !== '0';
+  let app = null;               // latest /lipsync.json from LoopCast, or null when unreachable
+  let appPort = null;
+  let delayMs = manualMs;       // what the overlay actually uses
+
+  function recompute() {
+    if (app && app.streaming) delayMs = Math.min(MAX_MS, Math.max(MIN_MS, app.delay_ms + trimMs));
+    else delayMs = manualMs;
+  }
 
   // ------------------------------------------------------------------ badge
   let badge, badgeTimer;
@@ -63,7 +77,42 @@ Limits
     clearTimeout(badgeTimer);
     badgeTimer = setTimeout(() => { badge.style.opacity = '0'; }, 1800);
   }
-  const fmt = () => `Video delay ${(delayMs / 1000).toFixed(1)} s${enabled ? '' : ' (off)'}`;
+  const fmt = () => {
+    const base = `Video delay ${(delayMs / 1000).toFixed(1)} s`;
+    const src = (app && app.streaming) ? ` (LoopCast ${(app.delay_ms / 1000).toFixed(1)}${trimMs ? (trimMs > 0 ? ' +' : ' ') + (trimMs / 1000).toFixed(1) : ''})` : ' (manual)';
+    return base + src + (enabled ? '' : ' (off)');
+  };
+
+  // -------------------------------------------------- talk to the LoopCast app
+  const canAsk = typeof GM_xmlhttpRequest === 'function';
+  function askApp(port) {
+    return new Promise(resolve => {
+      if (!canAsk) return resolve(null);
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET', url: `http://127.0.0.1:${port}/lipsync.json`, timeout: 800,
+          onload: r => { try { resolve(r.status === 200 ? JSON.parse(r.responseText) : null); } catch { resolve(null); } },
+          onerror: () => resolve(null), ontimeout: () => resolve(null),
+        });
+      } catch { resolve(null); }
+    });
+  }
+  async function pollApp() {
+    let info = appPort ? await askApp(appPort) : null;
+    if (!info) {
+      appPort = null;
+      for (const port of APP_PORTS) { info = await askApp(port); if (info) { appPort = port; break; } }
+    }
+    const was = app && app.streaming;
+    app = info && info.app === 'LoopCast' ? info : null;
+    const now = app && app.streaming;
+    recompute();
+    if (now && !was) { toast(`LoopCast streaming to ${app.speaker || 'Sonos'}: ${fmt()}`); if (enabled) scan(); }
+    if (!now && was) toast('LoopCast stopped: picture back to normal');
+    // While the app is not streaming, do not hold the picture back at all.
+    for (const o of [...overlays.values()]) if (!now && app) o.destroy();
+  }
+  if (canAsk) { pollApp(); setInterval(pollApp, POLL_MS); }
 
   // ---------------------------------------------------------------- overlay
   class Overlay {
@@ -185,6 +234,7 @@ Limits
 
   function consider(video) {
     if (!enabled || overlays.has(video) || taintedVideos.has(video)) return;
+    if (app && !app.streaming) return;        // LoopCast idle: no delay needed
     if (video.readyState < 2 || video.videoWidth < 64 || video.paused) return;
     if (!video.isConnected) return;
     overlays.set(video, new Overlay(video));
@@ -229,8 +279,10 @@ Limits
     if (!(ev.ctrlKey && ev.shiftKey) || ev.altKey || ev.metaKey) return;
     const k = ev.key;
     if (k === 'ArrowUp' || k === 'ArrowDown') {
-      delayMs = Math.min(MAX_MS, Math.max(MIN_MS, delayMs + (k === 'ArrowUp' ? STEP_MS : -STEP_MS)));
-      save(STORE_MS, delayMs);
+      const d = k === 'ArrowUp' ? STEP_MS : -STEP_MS;
+      if (app && app.streaming) { trimMs += d; save(STORE_TRIM, trimMs); }
+      else { manualMs = Math.min(MAX_MS, Math.max(MIN_MS, manualMs + d)); save(STORE_MS, manualMs); }
+      recompute();
       if (!enabled) setEnabled(true);
       toast(fmt());
     } else if (k === 'D' || k === 'd') {
@@ -243,7 +295,9 @@ Limits
   // Expose a tiny API for tests and consoles: window.loopcastVideoDelay
   window.loopcastVideoDelay = {
     get delayMs() { return delayMs; },
-    set delayMs(v) { delayMs = Math.min(MAX_MS, Math.max(MIN_MS, Number(v) || 0)); save(STORE_MS, delayMs); },
+    set delayMs(v) { manualMs = Math.min(MAX_MS, Math.max(MIN_MS, Number(v) || 0)); save(STORE_MS, manualMs); app = null; recompute(); },
+    get app() { return app; },
+    get trimMs() { return trimMs; },
     get enabled() { return enabled; },
     set enabled(v) { setEnabled(!!v); },
     get overlays() { return overlays.size; },

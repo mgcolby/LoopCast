@@ -100,14 +100,17 @@ the laptop plays it. The fix is to hold the picture back by the same amount,
 so the sound leads the video on the laptop. Two ways:
 
 - **Browser video (YouTube, Twitch, most sites):** install the
-  [video-delay userscript](extras/video-delay.user.js) in
-  [Tampermonkey](https://www.tampermonkey.net/) or Violentmonkey. It redraws
-  the video's frames over the player a chosen delay later and leaves the
-  page's audio untouched. **Ctrl+Shift+Up / Down** nudge the delay in 0.1 s
-  steps while you watch (start at the Buffer value), **Ctrl+Shift+D** toggles
-  it. It remembers the setting per site. Limits: protected video (Netflix,
-  Prime, Disney+) can't be read into a canvas, so it leaves those alone; use
-  the site's own fullscreen button, not the browser's video fullscreen.
+  [lip-sync userscript](extras/video-delay.user.js) once (run
+  `extras/install-lipsync.bat`, or add it to Tampermonkey / Violentmonkey
+  yourself). From then on it is automatic: whenever LoopCast is streaming, the
+  script asks the app how far behind the speaker is (the app measures it at the
+  moment the speaker starts playing, plus the EQ's 85 ms) and holds the video
+  picture back by exactly that much. Stop streaming and the picture goes back
+  to normal. A small badge shows the number. If your eye disagrees,
+  **Ctrl+Shift+Up / Down** trims in 0.1 s steps and the trim is remembered;
+  **Ctrl+Shift+D** turns it off. Limits: protected video (Netflix, Prime,
+  Disney+) can't be read into a canvas, so it leaves those alone; use the
+  site's own fullscreen button, not the browser's.
 - **Local files:** VLC (J / K keys) and mpv (`--audio-delay=-1.0`) run the
   audio ahead of the picture by a chosen amount.
 

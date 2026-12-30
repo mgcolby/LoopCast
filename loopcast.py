@@ -43,7 +43,7 @@ except Exception:  # noqa: BLE001  (pycaw is Windows-only; keep the rest importa
     AudioUtilities = None
 
 APP_NAME = "LoopCast"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 APP_AUTHOR = "Michael Colby"
 APP_URL = "https://github.com/mgcolby/LoopCast"
 HTTP_PORT = 5555
@@ -301,6 +301,21 @@ class AudioBroadcaster:
         self.volume = VolumeMonitor()
         self.eq = Equalizer()
         self.clipped = 0          # samples clipped after compensation (diagnostic)
+        self.measured_delay_s = None   # audio the speaker held when it started playing (= the delay)
+        self.target_name = ""
+
+    def lipsync_info(self):
+        """What the browser lip-sync script reads from /lipsync.json."""
+        eq_s = (Equalizer.TAPS - 1) / 2 / SAMPLE_RATE if self.eq.enabled else 0.0
+        base = self.measured_delay_s
+        return {
+            "app": APP_NAME, "version": APP_VERSION,
+            "streaming": bool(self.running),
+            "speaker": self.target_name,
+            "measured": base is not None,
+            "delay_ms": int(round(((base if base is not None else 0.0) + eq_s) * 1000)),
+            "eq_ms": int(round(eq_s * 1000)),
+        }
 
     # -- client plumbing -----------------------------------------------------
     def add_client(self):
@@ -540,6 +555,17 @@ def make_handler(broadcaster, prefill_seconds):
 
         def do_GET(self):
             self._debug_request()
+            if self.path.split("?")[0] == "/lipsync.json":
+                import json as _json
+                body = _json.dumps(broadcaster.lipsync_info()).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if not self._ok():
                 self.send_error(404)
                 return
@@ -817,7 +843,9 @@ class App(tk.Tk):
             self._play = (target, stream_uri(codec, ip, port), codec.uri_scheme != "http")
             self._last_resume = 0.0
             log(f"start: {target.player_name} <- {self._play[1]} codec={codec.name} buffer={prefill:g}s")
+            self.broadcaster.target_name = target.player_name
             target.play_uri(self._play[1], title=f"{APP_NAME} - Laptop Audio", force_radio=self._play[2])
+            threading.Thread(target=self._measure_delay, args=(target, self.broadcaster), daemon=True).start()
             self.after(0, lambda: self.toggle_btn.config(text="Stop streaming", state="normal"))
             self.set_status(f"Streaming to {target.player_name} ({codec.name.upper()}) from {ip}:{port}")
         except Exception as exc:  # noqa: BLE001
@@ -980,6 +1008,24 @@ class App(tk.Tk):
         self.eq_preset_var.set(name)
         self._apply_eq()
 
+    def _measure_delay(self, target, bc):
+        """Right after a play command: poll fast, and at the first PLAYING take the audio
+        the speaker has pulled but not yet played. That is the delay the viewer hears."""
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 25 and bc.running:
+            try:
+                st = target.get_current_transport_info().get("current_transport_state")
+            except Exception:  # noqa: BLE001
+                st = None
+            if st == "PLAYING":
+                sent = max((c.bytes_sent for c in bc.clients()), default=0)
+                sec = max(0.0, (sent - len(bc.codec.header())) / bc.codec.bytes_per_second)
+                bc.measured_delay_s = sec
+                log(f"delay: {target.player_name} started playing with {sec:.2f}s buffered "
+                    f"(+{bc.lipsync_info()['eq_ms']} ms EQ) -> lip-sync {bc.lipsync_info()['delay_ms']} ms")
+                return
+            time.sleep(0.2)
+
     def _poll(self):
         """Watch for the Sonos app stopping the stream from its side."""
         if self.streaming and self.zone is not None:
@@ -1013,6 +1059,8 @@ class App(tk.Tk):
                     note = f"  (Windows volume {vol.db:.1f} dB, compensating +{min(-vol.db, MAX_COMPENSATION_DB):.1f} dB)"
                 else:
                     note = ""
+                if bc.measured_delay_s is not None:
+                    note = f"  delay {bc.lipsync_info()['delay_ms'] / 1000:.1f} s" + note
                 self.set_status(f"Streaming to {target.player_name} ({bc.codec.name.upper()})  "
                                 f"state: PLAYING, {clients} listener(s){note}")
             elif state == "STOPPED" and bc.running:
@@ -1024,7 +1072,9 @@ class App(tk.Tk):
                     self._last_resume = time.monotonic()
                     log(f"resume: {target.player_name} stopped on its own, re-issuing play")
                     self.set_status(f"{target.player_name} stopped; restarting the stream...")
+                    bc.measured_delay_s = None
                     target.play_uri(uri, title=f"{APP_NAME} - Laptop Audio", force_radio=radio)
+                    threading.Thread(target=self._measure_delay, args=(target, bc), daemon=True).start()
             elif state == "PAUSED_PLAYBACK":
                 self.set_status(f"{target.player_name} is paused. Press play in the Sonos app or Start again.")
         except Exception as exc:  # noqa: BLE001
@@ -1085,6 +1135,7 @@ def selftest(speaker_name, codec_name="wav", prefill=None, seconds=10):
                   f"(prefill {prefill:.2f}s) -> expected delay ~{buffered:.2f}s")
             break
     if started_at is not None:
+        bc.measured_delay_s = buffered
         # Each second: audio handed to the socket vs. audio that exists (prefill + wall time
         # since connect). 'ours' = stuck in our queue; 'inflight' = TCP buffers / not yet read.
         print("timeline after PLAYING (seconds of audio):")
@@ -1100,6 +1151,11 @@ def selftest(speaker_name, codec_name="wav", prefill=None, seconds=10):
             ours_s = c.queue.qsize() * FRAMES_PER_CHUNK / SAMPLE_RATE
             print(f"  exist={exist_s:5.2f}  sent={sent_s:5.2f}  not_sent={exist_s - sent_s:5.2f}  "
                   f"our_queue={ours_s:4.2f}  pos={zone.get_current_track_info().get('position')}")
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{srv.port}/lipsync.json", timeout=3) as r:
+            print("lipsync.json:", r.read().decode())
+    except Exception as exc:  # noqa: BLE001
+        print("lipsync.json failed:", exc)
     print(f"codec={codec.name} final state={state} listeners={bc.client_count()}")
     zone.stop()
     zone.volume = prev_vol
