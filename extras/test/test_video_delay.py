@@ -42,20 +42,20 @@ def main():
         page.goto(PAGE)
         page.wait_for_function("document.getElementById('v').readyState >= 2 && !document.getElementById('v').paused", timeout=10000)
         page.add_script_tag(content=SCRIPT)
-        page.evaluate(f"window.sonoscastVideoDelay.delayMs = {DELAY_MS}")
-        page.wait_for_function("window.sonoscastVideoDelay.overlays === 1", timeout=5000)
+        page.evaluate(f"window.loopcastVideoDelay.delayMs = {DELAY_MS}")
+        page.wait_for_function("window.loopcastVideoDelay.overlays === 1", timeout=5000)
         print("overlay attached")
         time.sleep(DELAY_MS / 1000 + 1.5)   # let the queue fill past the delay
 
         # 1) geometry: canvas covers the video, controls stay on top
         geo = page.evaluate("""() => {
             const v = document.getElementById('v').getBoundingClientRect();
-            const c = document.querySelector('.sonoscast-delay-canvas').getBoundingClientRect();
+            const c = document.querySelector('.loopcast-delay-canvas').getBoundingClientRect();
             const ctl = document.getElementById('controls').getBoundingClientRect();
             const top = document.elementFromPoint(ctl.left + 10, ctl.top + 10).id;
             const mid = document.elementFromPoint(v.left + v.width/2, v.top + 20);
             return { dx: c.left - v.left, dy: c.top - v.top, dw: c.width - v.width, dh: c.height - v.height,
-                     controlsOnTop: top === 'controls', midIsCanvas: mid.className === 'sonoscast-delay-canvas' };
+                     controlsOnTop: top === 'controls', midIsCanvas: mid.className === 'loopcast-delay-canvas' };
         }""")
         print("geometry:", geo)
         if any(abs(geo[k]) > 1.5 for k in ("dx", "dy", "dw", "dh")):
@@ -69,7 +69,7 @@ def main():
         errs = []
         for _ in range(8):
             r = page.evaluate("""(delay) => {
-                const c = document.querySelector('.sonoscast-delay-canvas');
+                const c = document.querySelector('.loopcast-delay-canvas');
                 const ctx = c.getContext('2d');
                 const now = performance.now();
                 const px = ctx.getImageData(Math.floor(c.width/2), Math.floor(c.height/2), 1, 1).data;
@@ -86,19 +86,19 @@ def main():
 
         # 3) hotkeys: Ctrl+Shift+Up adds 100 ms; Ctrl+Shift+D disables and removes the canvas
         page.keyboard.press("Control+Shift+ArrowUp")
-        d = page.evaluate("window.sonoscastVideoDelay.delayMs")
-        badge = page.evaluate("document.getElementById('sonoscast-delay-badge')?.textContent")
+        d = page.evaluate("window.loopcastVideoDelay.delayMs")
+        badge = page.evaluate("document.getElementById('loopcast-delay-badge')?.textContent")
         print("after Ctrl+Shift+Up:", d, "badge:", badge)
         if d != DELAY_MS + 100:
             failures.append(f"hotkey did not step delay (got {d})")
         page.keyboard.press("Control+Shift+KeyD")
         time.sleep(0.2)
-        state = page.evaluate("({on: window.sonoscastVideoDelay.enabled, n: window.sonoscastVideoDelay.overlays, canvases: document.querySelectorAll('.sonoscast-delay-canvas').length})")
+        state = page.evaluate("({on: window.loopcastVideoDelay.enabled, n: window.loopcastVideoDelay.overlays, canvases: document.querySelectorAll('.loopcast-delay-canvas').length})")
         print("after Ctrl+Shift+D:", state)
         if state["on"] or state["n"] != 0 or state["canvases"] != 0:
             failures.append(f"disable did not remove the overlay: {state}")
         page.keyboard.press("Control+Shift+KeyD")
-        page.wait_for_function("window.sonoscastVideoDelay.overlays === 1", timeout=5000)
+        page.wait_for_function("window.loopcastVideoDelay.overlays === 1", timeout=5000)
         print("re-enabled: overlay back")
 
         browser.close()

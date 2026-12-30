@@ -12,7 +12,7 @@ dist/
 *.spec
 
 # runtime
-sonoscast.log
+loopcast.log
 
 # test artefacts
 extras/test/*.png

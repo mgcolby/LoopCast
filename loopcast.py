@@ -1,5 +1,5 @@
 """
-SonosCast - stream whatever your Windows laptop is playing to a Sonos speaker.
+LoopCast - stream whatever your Windows laptop is playing to a Sonos speaker.
 
 How it works
   1. Captures the laptop's default output device with WASAPI loopback.
@@ -40,7 +40,7 @@ except Exception:  # noqa: BLE001  (pycaw is Windows-only; keep the rest importa
     comtypes = None
     AudioUtilities = None
 
-APP_NAME = "SonosCast"
+APP_NAME = "LoopCast"
 HTTP_PORT = 5555
 SAMPLE_RATE = 48000
 CHANNELS = 2
@@ -48,7 +48,7 @@ BYTES_PER_SAMPLE = 2
 FRAMES_PER_CHUNK = 1152          # one MP3 frame at 48 kHz (24 ms)
 BITRATE_KBPS = 320
 CLIENT_QUEUE_SECONDS = 0.75      # per-client backlog before we drop; also caps delay creep after a stall
-DEBUG = bool(os.environ.get("SONOSCAST_DEBUG"))
+DEBUG = bool(os.environ.get("LOOPCAST_DEBUG"))
 MAX_COMPENSATION_DB = 40.0       # never boost more than this; below ~1% Windows volume we warn instead
 
 # Measured on a Sonos Ray (S2 97.1), laptop silent, real-time paced stream:
@@ -882,11 +882,11 @@ def selftest(speaker_name, codec_name="wav", prefill=None, seconds=10):
 def _log_path():
     import sys
     base = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
-    return os.path.join(base, "sonoscast.log")
+    return os.path.join(base, "loopcast.log")
 
 
 def log(msg):
-    """Timestamped line in sonoscast.log beside the exe (and on the console when there is one)."""
+    """Timestamped line in loopcast.log beside the exe (and on the console when there is one)."""
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
     try:
         with open(_log_path(), "a", encoding="utf-8") as f:
@@ -918,7 +918,7 @@ if __name__ == "__main__":
     _ensure_console_output()
     log(f"--- {APP_NAME} starting ({'exe' if getattr(sys, 'frozen', False) else 'script'}) ---")
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
-        # sonoscast.py --selftest <Speaker> [wav|mp3] [prefill_seconds]
+        # loopcast.py --selftest <Speaker> [wav|mp3] [prefill_seconds]
         codec_name = sys.argv[3] if len(sys.argv) > 3 else "wav"
         prefill = float(sys.argv[4]) if len(sys.argv) > 4 else None
         sys.exit(selftest(sys.argv[2], codec_name, prefill))

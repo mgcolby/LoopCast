@@ -1,20 +1,20 @@
-# SonosCast
+# LoopCast
 
-Play whatever your Windows laptop is playing on a Sonos speaker, over WiFi,
-with about a second of delay.
+Play whatever your Windows laptop is playing on your Sonos speakers, over WiFi,
+with about a second of delay. (Formerly SonosCast.)
 
 Sonos Ray, Beam, Arc, Five and One have no Bluetooth receiver, so Bluetooth
-can't do this. SonosCast does what Sonos actually supports: it captures the
+can't do this. LoopCast does what Sonos actually supports: it captures the
 laptop's default audio output, serves it as an audio stream on your home
 network, and tells the speaker to tune in.
 
-![SonosCast window: Speaker, Format, Buffer, Volume, Start streaming](docs/screenshot.png)
+![LoopCast window: Speaker, Format, Buffer, Volume, Start streaming](docs/screenshot.png)
 
 ## Download
 
-Grab `SonosCast-share.zip` from the
-[latest release](https://github.com/mgcolby/SonosCast/releases/latest),
-unzip, double-click `SonosCast.exe`. Windows 10/11, no install, no Python.
+Grab `LoopCast.zip` from the
+[latest release](https://github.com/mgcolby/LoopCast/releases/latest),
+unzip, double-click `LoopCast.exe`. Windows 10/11, no install, no Python.
 
 Two one-time Windows prompts on first run:
 
@@ -25,7 +25,7 @@ Two one-time Windows prompts on first run:
   audio *from* the laptop, so if this is blocked the Sonos never connects and
   the status sits on TRANSITIONING forever. Clicked Cancel by mistake? Windows
   Security > Firewall & network protection > Allow an app through firewall >
-  tick SonosCast for Private.
+  tick LoopCast for Private.
 
 ## Use
 
@@ -47,7 +47,7 @@ Sonos player's buffer, and you choose how much:
 | Robust (MP3) | fixed by Sonos | ~5 s | WAV breaks up even at 3 s, or a weak/busy WiFi. |
 
 Breaking up? Stop, raise Buffer one step, Start. If the speaker stops on its
-own, SonosCast restarts the stream automatically.
+own, LoopCast restarts the stream automatically.
 
 ## Sound quality
 
@@ -56,7 +56,7 @@ that Windows produces. Two things outside the app decide how good that mix is:
 
 - **Windows volume.** Windows applies the master volume *before* the point
   where the audio is captured, so a slider at 50 % hands the app a signal
-  10 dB down and you end up turning the Sonos way up to compensate. SonosCast
+  10 dB down and you end up turning the Sonos way up to compensate. LoopCast
   now captures in floating point and multiplies the exact cut back out (it
   reads the dB figure Windows reports for the device), so the Sonos always gets
   full-scale audio wherever the Windows slider sits. The status line shows the
@@ -104,7 +104,7 @@ picture.
 - It follows the laptop's *default* output device at the moment you press
   Start. Switch devices in Windows, then Stop and Start again.
 - Two copies on one network each pick their own port automatically.
-- `sonoscast.log` next to the exe records every status and speaker state
+- `loopcast.log` next to the exe records every status and speaker state
   change. Read it first when something misbehaves.
 
 ## How it works
@@ -138,10 +138,10 @@ Python 3.11+ on Windows.
 ```
 py -3.11 -m venv .venv
 .venv\Scripts\pip install -r requirements-dev.txt
-.venv\Scripts\python sonoscast.py                            # GUI
-.venv\Scripts\python sonoscast.py --selftest Kitchen wav     # 10 s headless probe against a speaker
-set SONOSCAST_DEBUG=1                                         # log every HTTP connection
-build.bat                                                     # PyInstaller -> dist\SonosCast.exe + dist\SonosCast-share.zip
+.venv\Scripts\python loopcast.py                            # GUI
+.venv\Scripts\python loopcast.py --selftest Kitchen wav     # 10 s headless probe against a speaker
+set LOOPCAST_DEBUG=1                                         # log every HTTP connection
+build.bat                                                     # PyInstaller -> dist\LoopCast.exe + dist\LoopCast.zip
 ```
 
 The self-test prints how many seconds of audio the speaker had pulled when it

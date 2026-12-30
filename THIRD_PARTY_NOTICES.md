@@ -1,7 +1,7 @@
 # Third-party notices
 
-SonosCast is MIT licensed (see `LICENSE`). It depends on the following
-open-source packages, each under its own license. The prebuilt `SonosCast.exe`
+LoopCast is MIT licensed (see `LICENSE`). It depends on the following
+open-source packages, each under its own license. The prebuilt `LoopCast.exe`
 bundles all of them.
 
 | Package | Purpose | License |
@@ -14,7 +14,7 @@ bundles all of them.
 | [PyInstaller](https://pyinstaller.org) | Builds the single-file exe (build-time only; its bootloader ships in the exe) | GPL-2.0-or-later with the PyInstaller bootloader exception |
 
 LGPL note: lameenc and LAME are used unmodified as a library. Their source is
-available at the links above, and you can rebuild `SonosCast.exe` with a
+available at the links above, and you can rebuild `LoopCast.exe` with a
 different version by editing `requirements.txt` and running `build.bat`.
 
 Sonos is a trademark of Sonos, Inc. This project is not affiliated with or

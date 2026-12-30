@@ -1,6 +1,6 @@
 // ==UserScript==
-// @name         SonosCast Video Delay
-// @namespace    https://github.com/mgcolby/SonosCast
+// @name         LoopCast Video Delay
+// @namespace    https://github.com/mgcolby/LoopCast
 // @version      1.0.0
 // @description  Hold back the picture of any HTML5 video by a chosen delay so it lines up with audio that plays late on a Sonos or other wireless speaker. Ctrl+Shift+Up/Down adjusts in 100 ms steps, Ctrl+Shift+D toggles.
 // @author       Michael Colby
@@ -8,8 +8,8 @@
 // @match        *://*/*
 // @grant        none
 // @run-at       document-idle
-// @downloadURL  https://github.com/mgcolby/SonosCast/raw/main/extras/video-delay.user.js
-// @updateURL    https://github.com/mgcolby/SonosCast/raw/main/extras/video-delay.user.js
+// @downloadURL  https://github.com/mgcolby/LoopCast/raw/main/extras/video-delay.user.js
+// @updateURL    https://github.com/mgcolby/LoopCast/raw/main/extras/video-delay.user.js
 // ==/UserScript==
 
 /*
@@ -34,8 +34,8 @@ Limits
     if (!document.querySelector('video')) return;
   }
 
-  const STORE_MS = 'sonoscast.videoDelayMs';
-  const STORE_ON = 'sonoscast.videoDelayOn';
+  const STORE_MS = 'loopcast.videoDelayMs';
+  const STORE_ON = 'loopcast.videoDelayOn';
   const MIN_MS = 0, MAX_MS = 5000, STEP_MS = 100, MAX_QUEUE_MS = 6000;
 
   const load = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } };
@@ -49,7 +49,7 @@ Limits
   function toast(text) {
     if (!badge) {
       badge = document.createElement('div');
-      badge.id = 'sonoscast-delay-badge';
+      badge.id = 'loopcast-delay-badge';
       Object.assign(badge.style, {
         position: 'fixed', top: '16px', right: '16px', zIndex: 2147483647,
         padding: '8px 12px', borderRadius: '8px', font: '14px/1.2 system-ui, sans-serif',
@@ -74,7 +74,7 @@ Limits
       this.seq = 0;
       this.drawn = null;          // last drawn bitmap (kept for redraw on resize)
       this.canvas = document.createElement('canvas');
-      this.canvas.className = 'sonoscast-delay-canvas';
+      this.canvas.className = 'loopcast-delay-canvas';
       Object.assign(this.canvas.style, {
         position: 'absolute', pointerEvents: 'none', background: 'transparent', left: '0', top: '0',
       });
@@ -191,8 +191,8 @@ Limits
   }
 
   function hook(video) {
-    if (!video.__sonoscastHooked) {
-      video.__sonoscastHooked = true;
+    if (!video.__loopcastHooked) {
+      video.__loopcastHooked = true;
       video.addEventListener('playing', () => consider(video));
     }
     consider(video);   // also re-attaches after a disable/enable toggle
@@ -240,8 +240,8 @@ Limits
     ev.preventDefault(); ev.stopPropagation();
   }, true);
 
-  // Expose a tiny API for tests and consoles: window.sonoscastVideoDelay
-  window.sonoscastVideoDelay = {
+  // Expose a tiny API for tests and consoles: window.loopcastVideoDelay
+  window.loopcastVideoDelay = {
     get delayMs() { return delayMs; },
     set delayMs(v) { delayMs = Math.min(MAX_MS, Math.max(MIN_MS, Number(v) || 0)); save(STORE_MS, delayMs); },
     get enabled() { return enabled; },
