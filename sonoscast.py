@@ -17,6 +17,8 @@ have is the stream format (how many *seconds* of audio its byte-count buffer
 holds) and prefilling that buffer with silence so playback starts right away.
 """
 
+import array
+import math
 import os
 import queue
 import socket
@@ -31,15 +33,23 @@ import lameenc
 import pyaudiowpatch as pa
 import soco
 
+try:
+    import comtypes
+    from pycaw.pycaw import AudioUtilities
+except Exception:  # noqa: BLE001  (pycaw is Windows-only; keep the rest importable)
+    comtypes = None
+    AudioUtilities = None
+
 APP_NAME = "SonosCast"
 HTTP_PORT = 5555
 SAMPLE_RATE = 48000
 CHANNELS = 2
 BYTES_PER_SAMPLE = 2
 FRAMES_PER_CHUNK = 1152          # one MP3 frame at 48 kHz (24 ms)
-BITRATE_KBPS = 192
+BITRATE_KBPS = 320
 CLIENT_QUEUE_SECONDS = 0.75      # per-client backlog before we drop; also caps delay creep after a stall
 DEBUG = bool(os.environ.get("SONOSCAST_DEBUG"))
+MAX_COMPENSATION_DB = 40.0       # never boost more than this; below ~1% Windows volume we warn instead
 
 # Measured on a Sonos Ray (S2 97.1), laptop silent, real-time paced stream:
 #   WAV over http://            -> PLAYING after ~0.5 s, ~0.2 s of audio buffered
@@ -100,7 +110,7 @@ class Mp3Codec:
         enc.set_bit_rate(BITRATE_KBPS)
         enc.set_in_sample_rate(SAMPLE_RATE)
         enc.set_channels(CHANNELS)
-        enc.set_quality(7)   # fastest; transparent at 192 kbps
+        enc.set_quality(2)   # high quality; 320 kbps is near-transparent
         return enc
 
     def header(self):
@@ -128,6 +138,52 @@ BUFFER_CHOICES = [0.3, 0.5, 1.0, 1.5, 2.0, 3.0]
 # --------------------------------------------------------------------------- #
 # Audio capture + encode + fan-out
 # --------------------------------------------------------------------------- #
+class VolumeMonitor:
+    """Tracks the default output device's master volume (in dB) and mute state.
+
+    Windows applies the master volume BEFORE the loopback tap, so a slider at 50 %
+    hands us a signal ~10 dB down. We capture in float (nothing is lost to the cut)
+    and multiply the exact cut back out, so the Sonos always gets full-scale audio
+    and the Sonos volume is the only volume that matters.
+    """
+
+    def __init__(self):
+        self.gain = 1.0
+        self.db = 0.0
+        self.muted = False
+        self.available = AudioUtilities is not None
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self):
+        if not self.available or self._thread:
+            return
+        self._thread = threading.Thread(target=self._loop, name="volume", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=2)
+            self._thread = None
+
+    def _loop(self):
+        comtypes.CoInitialize()
+        try:
+            while not self._stop.is_set():
+                try:
+                    ev = AudioUtilities.GetSpeakers().EndpointVolume
+                    db = float(ev.GetMasterVolumeLevel())
+                    muted = bool(ev.GetMute())
+                    comp = min(-db, MAX_COMPENSATION_DB)
+                    self.db, self.muted, self.gain = db, muted, 10 ** (comp / 20.0)
+                except Exception:  # noqa: BLE001
+                    self.gain, self.db, self.muted = 1.0, 0.0, False
+                self._stop.wait(0.5)
+        finally:
+            comtypes.CoUninitialize()
+
+
 class Client:
     __slots__ = ("queue", "bytes_sent", "connected_at")
 
@@ -150,6 +206,8 @@ class AudioBroadcaster:
         self._stop = threading.Event()
         self._threads = []
         self.running = False
+        self.volume = VolumeMonitor()
+        self.clipped = 0          # samples clipped after compensation (diagnostic)
 
     # -- client plumbing -----------------------------------------------------
     def add_client(self):
@@ -195,6 +253,7 @@ class AudioBroadcaster:
             return
         self._stop.clear()
         self.running = True
+        self.volume.start()
         self._threads = [
             threading.Thread(target=self._capture_loop, name="capture", daemon=True),
             threading.Thread(target=self._encode_loop, name="encode", daemon=True),
@@ -205,6 +264,7 @@ class AudioBroadcaster:
     def stop(self):
         self._stop.set()
         self.running = False
+        self.volume.stop()
         for t in self._threads:
             t.join(timeout=3)
         self._threads = []
@@ -238,7 +298,8 @@ class AudioBroadcaster:
             def callback(in_data, frame_count, time_info, status):
                 if self._stop.is_set():
                     return (None, pa.paComplete)
-                pcm = self._to_stream_format(in_data, native_ch, native_rate)
+                pcm = self._float_to_int16(in_data, self.volume.gain)
+                pcm = self._to_stream_format(pcm, native_ch, native_rate)
                 try:
                     self._pcm_queue.put_nowait(pcm)
                 except queue.Full:
@@ -246,7 +307,7 @@ class AudioBroadcaster:
                 return (None, pa.paContinue)
 
             stream = p.open(
-                format=pa.paInt16,
+                format=pa.paFloat32,
                 channels=native_ch,
                 rate=native_rate,
                 input=True,
@@ -268,6 +329,29 @@ class AudioBroadcaster:
                 except Exception:  # noqa: BLE001
                     pass
             p.terminate()
+
+    def _float_to_int16(self, data, gain):
+        """float32 PCM -> int16 bytes with gain applied; counts clipped samples."""
+        f = array.array("f")
+        f.frombytes(data)
+        if gain != 1.0:
+            scale = 32767.0 * gain
+            out = array.array("h", bytes(len(f) * 2))
+            clipped = 0
+            for i, v in enumerate(f):
+                x = v * scale
+                if x > 32767.0:
+                    x = 32767.0
+                    clipped += 1
+                elif x < -32768.0:
+                    x = -32768.0
+                    clipped += 1
+                out[i] = int(x)
+            if clipped:
+                self.clipped += clipped
+            return out.tobytes()
+        out = array.array("h", (int(v * 32767.0) if -1.0 <= v <= 1.0 else (32767 if v > 0 else -32768) for v in f))
+        return out.tobytes()
 
     @staticmethod
     def _to_stream_format(data, channels, rate):
@@ -690,8 +774,17 @@ class App(tk.Tk):
                     f"listeners={clients} uri={cur_uri[:90]}")
                 self._last_state = state
             if state == "PLAYING":
+                vol = bc.volume
+                if vol.muted:
+                    note = "  WINDOWS OUTPUT IS MUTED: unmute it, the stream is silent"
+                elif vol.db < -MAX_COMPENSATION_DB:
+                    note = f"  Windows volume too low ({vol.db:.0f} dB): raise it above 10%"
+                elif vol.db < -0.5:
+                    note = f"  (Windows volume {vol.db:.1f} dB, compensating +{min(-vol.db, MAX_COMPENSATION_DB):.1f} dB)"
+                else:
+                    note = ""
                 self.set_status(f"Streaming to {target.player_name} ({bc.codec.name.upper()})  "
-                                f"state: PLAYING, {clients} listener(s)")
+                                f"state: PLAYING, {clients} listener(s){note}")
             elif state == "STOPPED" and bc.running:
                 cur_uri = target.get_current_track_info().get("uri", "")
                 if "htastream" in cur_uri or "line-in" in cur_uri or "x-rincon-stream" in cur_uri:
@@ -739,6 +832,8 @@ def selftest(speaker_name, codec_name="wav", prefill=None, seconds=10):
     time.sleep(0.5)
     ip = local_ip_for(zone.ip_address)
     print(f"serving on {ip}:{srv.port}")
+    time.sleep(0.6)
+    print(f"windows volume: {bc.volume.db:.1f} dB muted={bc.volume.muted} -> compensation gain x{bc.volume.gain:.2f}")
     with urllib.request.urlopen(f"http://{ip}:{srv.port}{codec.path}", timeout=5) as r:
         print("local fetch ok, bytes:", len(r.read(4096)))
     time.sleep(0.5)

@@ -1,3 +1,5 @@
 soco>=0.30
 pyaudiowpatch>=0.2.12
 lameenc>=1.8
+pycaw>=20240210
+comtypes>=1.4

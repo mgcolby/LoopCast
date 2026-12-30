@@ -49,6 +49,30 @@ Sonos player's buffer, and you choose how much:
 Breaking up? Stop, raise Buffer one step, Start. If the speaker stops on its
 own, SonosCast restarts the stream automatically.
 
+## Sound quality
+
+The WAV path is lossless: the Sonos receives exactly the 48 kHz 16-bit mix
+that Windows produces. Two things outside the app decide how good that mix is:
+
+- **Windows volume.** Windows applies the master volume *before* the point
+  where the audio is captured, so a slider at 50 % hands the app a signal
+  10 dB down and you end up turning the Sonos way up to compensate. SonosCast
+  now captures in floating point and multiplies the exact cut back out (it
+  reads the dB figure Windows reports for the device), so the Sonos always gets
+  full-scale audio wherever the Windows slider sits. The status line shows the
+  compensation. If Windows is muted, the stream is silent and the status line
+  says so. Use the Sonos volume as your volume control.
+- **The source.** YouTube audio is 128 to 160 kbps compressed. The Sonos app
+  playing Spotify, Apple Music or a lossless library will sound better than any
+  YouTube stream, and nothing downstream can put back what the encoder removed.
+  For critical listening, prefer the music service's own Sonos integration.
+
+Smaller things: turn off any "audio enhancements" Windows offers for the
+output device you stream from (Settings, Sound, device properties), because the
+capture includes them, and they are tuned for laptop speakers, not a Sonos.
+The Sonos app's EQ and Loudness toggle for the speaker apply to this stream
+like any other. The Robust (MP3) path runs at 320 kbps, high-quality encoder.
+
 ## Lip sync for video
 
 The Sonos is always a buffer's worth behind, and nothing can send audio before
