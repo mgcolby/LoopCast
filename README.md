@@ -60,8 +60,8 @@ that Windows produces. Two things outside the app decide how good that mix is:
   now captures in floating point and multiplies the exact cut back out (it
   reads the dB figure Windows reports for the device), so the Sonos always gets
   full-scale audio wherever the Windows slider sits. The status line shows the
-  compensation. If Windows is muted, the stream is silent and the status line
-  says so. Use the Sonos volume as your volume control.
+  compensation. Muting Windows normally leaves the stream intact (see below).
+  Use the Sonos volume as your volume control.
 - **The source.** YouTube audio is 128 to 160 kbps compressed. The Sonos app
   playing Spotify, Apple Music or a lossless library will sound better than any
   YouTube stream, and nothing downstream can put back what the encoder removed.
@@ -117,8 +117,11 @@ picture.
 ## Things to know
 
 - Laptop and Sonos must be on the same network. A VPN on the laptop is fine.
-- The laptop's own speakers keep playing too. Turn them down; whether muting
-  also mutes the stream depends on the sound driver, so try it.
+- The laptop's own speakers keep playing too. **Mute Windows**: measured on an
+  HDMI output, muting leaves the captured stream intact, so the laptop goes
+  quiet and the Sonos keeps playing at full level. A few drivers mute before
+  the capture point; if the Sonos goes quiet when you mute, use a low volume
+  instead (the app compensates for it).
 - Silence on the Sonos almost always means silence from the source: a muted
   browser tab keeps an "active" audio session while sending nothing.
 - It follows the laptop's *default* output device at the moment you press

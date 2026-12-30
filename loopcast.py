@@ -1004,7 +1004,9 @@ class App(tk.Tk):
             if state == "PLAYING":
                 vol = bc.volume
                 if vol.muted:
-                    note = "  WINDOWS OUTPUT IS MUTED: unmute it, the stream is silent"
+                    # Measured: on HDMI outputs the loopback keeps flowing while muted, so muting
+                    # Windows is the clean way to silence the laptop. Some drivers differ; say so.
+                    note = "  (Windows output muted: laptop silent, stream normally unaffected; if it went quiet, unmute)"
                 elif vol.db < -MAX_COMPENSATION_DB:
                     note = f"  Windows volume too low ({vol.db:.0f} dB): raise it above 10%"
                 elif vol.db < -0.5:
