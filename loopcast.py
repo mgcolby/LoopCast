@@ -43,7 +43,7 @@ except Exception:  # noqa: BLE001  (pycaw is Windows-only; keep the rest importa
     AudioUtilities = None
 
 APP_NAME = "LoopCast"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 APP_AUTHOR = "Michael Colby"
 APP_URL = "https://github.com/mgcolby/LoopCast"
 HTTP_PORT = 5555
@@ -277,12 +277,14 @@ class VolumeMonitor:
 
 
 class Client:
-    __slots__ = ("queue", "bytes_sent", "connected_at")
+    __slots__ = ("queue", "bytes_sent", "connected_at", "dropped", "last_drop_log")
 
     def __init__(self, maxsize):
         self.queue = queue.Queue(maxsize=maxsize)
         self.bytes_sent = 0
         self.connected_at = time.monotonic()
+        self.dropped = 0
+        self.last_drop_log = 0.0
 
 
 class AudioBroadcaster:
@@ -346,6 +348,12 @@ class AudioBroadcaster:
                 q.put_nowait(data)
             except queue.Full:
                 # Slow consumer: drop the oldest chunk so latency never grows unbounded.
+                c.dropped += 1
+                now = time.monotonic()
+                if now - c.last_drop_log > 5:
+                    c.last_drop_log = now
+                    log(f"stall: listener not reading for >{self.queue_seconds:.1f}s, dropping audio "
+                        f"(total dropped chunks {c.dropped}) - network between laptop and speaker stalled")
                 try:
                     q.get_nowait()
                 except queue.Empty:
@@ -499,18 +507,31 @@ class AudioBroadcaster:
         slack = 3                                  # ~72 ms jitter allowance
         emitted = 0
         anchor = time.monotonic()
+        gap_start = None                           # when the source last went quiet
+        had_audio = False
         while not self._stop.is_set():
             try:
                 pcm = self._pcm_queue.get(timeout=chunk_s)
             except queue.Empty:
                 pcm = None
             if pcm is not None:
+                if gap_start is not None:
+                    gap = time.monotonic() - gap_start
+                    if gap > 0.3 and had_audio:
+                        log(f"source: laptop audio resumed after a {gap:.1f}s silence (the app streamed silence meanwhile)")
+                    gap_start = None
+                had_audio = True
                 self._broadcast(self.codec.encode(self.eq.process(pcm)))
                 emitted += 1
                 # Real audio is flowing: clear any schedule debt (never run ahead of it).
                 anchor = max(anchor, time.monotonic() - emitted * chunk_s)
                 continue
+            if gap_start is None:
+                gap_start = time.monotonic()
             due = int((time.monotonic() - anchor) / chunk_s) - slack
+            if due - emitted > int(0.5 / chunk_s):
+                # We are >0.5 s behind real time: the capture callback or this thread was starved.
+                log(f"stall: laptop side fell {(due - emitted) * chunk_s:.1f}s behind real time (CPU or audio driver hiccup)")
             while emitted < due and not self._stop.is_set():
                 self._broadcast(self.codec.encode(self.eq.process(silence)))
                 emitted += 1
@@ -1046,6 +1067,8 @@ class App(tk.Tk):
                 cur_uri = target.get_current_track_info().get("uri", "")
                 log(f"sonos: {target.player_name} state={state} status={info.get('current_transport_status')} "
                     f"listeners={clients} uri={cur_uri[:90]}")
+                if state == "TRANSITIONING" and getattr(self, "_last_state", None) == "PLAYING":
+                    log("stall: speaker is rebuffering (it ran out of audio)")
                 self._last_state = state
             if state == "PLAYING":
                 vol = bc.volume
