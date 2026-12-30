@@ -11,6 +11,7 @@ bundles all of them.
 | [lameenc](https://github.com/chrisstaite/lameenc) | MP3 encoding, statically linked [LAME](https://lame.sourceforge.io/) | LGPL-3.0-or-later (LAME itself LGPL-2.0-or-later) |
 | [pycaw](https://github.com/AndreMiras/pycaw) | Reads the Windows output volume so the stream can undo it | MIT |
 | [comtypes](https://github.com/enthought/comtypes) | COM bindings used by pycaw | MIT |
+| [NumPy](https://numpy.org) | FFT and array maths for the equalizer | BSD-3-Clause |
 | [PyInstaller](https://pyinstaller.org) | Builds the single-file exe (build-time only; its bootloader ships in the exe) | GPL-2.0-or-later with the PyInstaller bootloader exception |
 
 LGPL note: lameenc and LAME are used unmodified as a library. Their source is

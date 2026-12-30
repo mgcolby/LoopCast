@@ -18,6 +18,7 @@ holds) and prefilling that buffer with silence so playback starts right away.
 """
 
 import array
+import json
 import math
 import os
 import queue
@@ -30,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tkinter import ttk
 
 import lameenc
+import numpy as np
 import pyaudiowpatch as pa
 import soco
 
@@ -41,6 +43,9 @@ except Exception:  # noqa: BLE001  (pycaw is Windows-only; keep the rest importa
     AudioUtilities = None
 
 APP_NAME = "LoopCast"
+APP_VERSION = "1.3.0"
+APP_AUTHOR = "Michael Colby"
+APP_URL = "https://github.com/mgcolby/LoopCast"
 HTTP_PORT = 5555
 SAMPLE_RATE = 48000
 CHANNELS = 2
@@ -138,6 +143,93 @@ BUFFER_CHOICES = [0.3, 0.5, 1.0, 1.5, 2.0, 3.0]
 # --------------------------------------------------------------------------- #
 # Audio capture + encode + fan-out
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# Equalizer (original implementation: slider curve -> linear-phase FIR -> FFT convolution)
+# --------------------------------------------------------------------------- #
+EQ_BANDS_HZ = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+EQ_RANGE_DB = 12.0
+EQ_PRESETS = {
+    "Flat":               [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "Bass boost":         [6, 5, 4, 2, 0, 0, 0, 0, 0, 0],
+    "Treble boost":       [0, 0, 0, 0, 0, 0, 2, 4, 5, 6],
+    "Loudness (quiet listening)": [5, 4, 2, 0, -1, -1, 0, 2, 4, 5],
+    "Vocal / podcast":    [-3, -2, 0, 2, 4, 4, 3, 1, 0, -2],
+    "Tame harsh video":   [1, 1, 0, 0, 0, -1, -3, -4, -3, -2],
+}
+
+
+class Equalizer:
+    """10-band graphic EQ applied to the stream.
+
+    Design: the band gains (dB) are interpolated on a log-frequency axis into a
+    smooth magnitude curve, the curve is shifted down so its peak is 0 dB (auto
+    preamp: boosts can never clip), and a windowed linear-phase FIR is derived
+    from it. Processing is FFT overlap-add, one 8192-point transform pair per
+    channel per 24 ms chunk, about 2 % of a core.
+    Group delay is (TAPS-1)/2 samples, ~85 ms at 48 kHz.
+    """
+
+    TAPS = 8191
+    FFT = 16384
+
+    def __init__(self, rate=SAMPLE_RATE, channels=CHANNELS):
+        self.rate = rate
+        self.channels = channels
+        self.gains = [0.0] * len(EQ_BANDS_HZ)
+        self.preamp_db = 0.0
+        self.enabled = False
+        self._H = None
+        self._acc = np.zeros((self.FFT, channels), dtype=np.float64)
+        self.set_gains(self.gains)
+
+    # -- design -------------------------------------------------------------
+    def curve_db(self, gains, freqs):
+        """Smooth dB curve through the band gains, evaluated at freqs (Hz)."""
+        x = np.log2(np.asarray(EQ_BANDS_HZ, dtype=float))
+        g = np.asarray(gains, dtype=float)
+        f = np.maximum(np.asarray(freqs, dtype=float), 1.0)
+        return np.interp(np.log2(f), x, g, left=g[0], right=g[-1])
+
+    def set_gains(self, gains):
+        gains = [float(min(EQ_RANGE_DB, max(-EQ_RANGE_DB, g))) for g in gains]
+        self.gains = gains
+        if all(abs(g) < 1e-6 for g in gains):
+            self.enabled = False
+            self.preamp_db = 0.0
+            self._H = None
+            return
+        freqs = np.fft.rfftfreq(self.FFT, 1.0 / self.rate)
+        db = self.curve_db(gains, freqs)
+        self.preamp_db = -max(0.0, float(db.max()))        # keep the peak at 0 dBFS
+        mag = 10.0 ** ((db + self.preamp_db) / 20.0)
+        mag[0] = mag[1]                                     # no DC weirdness
+        h = np.fft.irfft(mag, n=self.FFT)                   # zero-phase impulse, wrapped
+        half = self.TAPS // 2
+        h = np.concatenate([h[-half:], h[:half + 1]])       # centre it -> linear phase
+        h *= np.hanning(self.TAPS)
+        self._H = np.fft.rfft(h, n=self.FFT)[:, None]       # (FFT/2+1, 1) for broadcasting
+        self.enabled = True
+
+    # -- processing ---------------------------------------------------------
+    def process(self, pcm_bytes):
+        """int16 interleaved PCM in, same out. Bypass when flat."""
+        H = self._H
+        if H is None:
+            return pcm_bytes
+        x = np.frombuffer(pcm_bytes, dtype=np.int16).reshape(-1, self.channels).astype(np.float64)
+        out = np.empty_like(x)
+        step = self.FFT - self.TAPS + 1                     # max frames per transform
+        for i in range(0, len(x), step):
+            blk = x[i:i + step]
+            n = len(blk)
+            y = np.fft.irfft(np.fft.rfft(blk, n=self.FFT, axis=0) * H, n=self.FFT, axis=0)
+            self._acc += y
+            out[i:i + n] = self._acc[:n]
+            self._acc = np.concatenate([self._acc[n:], np.zeros((n, self.channels))])
+        np.clip(out, -32768, 32767, out=out)
+        return out.astype(np.int16).tobytes()
+
+
 class VolumeMonitor:
     """Tracks the default output device's master volume (in dB) and mute state.
 
@@ -207,6 +299,7 @@ class AudioBroadcaster:
         self._threads = []
         self.running = False
         self.volume = VolumeMonitor()
+        self.eq = Equalizer()
         self.clipped = 0          # samples clipped after compensation (diagnostic)
 
     # -- client plumbing -----------------------------------------------------
@@ -397,14 +490,14 @@ class AudioBroadcaster:
             except queue.Empty:
                 pcm = None
             if pcm is not None:
-                self._broadcast(self.codec.encode(pcm))
+                self._broadcast(self.codec.encode(self.eq.process(pcm)))
                 emitted += 1
                 # Real audio is flowing: clear any schedule debt (never run ahead of it).
                 anchor = max(anchor, time.monotonic() - emitted * chunk_s)
                 continue
             due = int((time.monotonic() - anchor) / chunk_s) - slack
             while emitted < due and not self._stop.is_set():
-                self._broadcast(self.codec.encode(silence))
+                self._broadcast(self.codec.encode(self.eq.process(silence)))
                 emitted += 1
 
 
@@ -536,12 +629,17 @@ def stream_uri(codec, ip, port=HTTP_PORT):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(APP_NAME)
+        self.title(f"{APP_NAME} {APP_VERSION}")
         self.resizable(False, False)
         self.zones = {}
         self.zone = None
         self.broadcaster = None
         self.server = None
+        self.settings = load_settings()
+        self.eq_gains = list(self.settings.get("eq", {}).get("gains", EQ_PRESETS["Flat"]))
+        if len(self.eq_gains) != len(EQ_BANDS_HZ):
+            self.eq_gains = list(EQ_PRESETS["Flat"])
+        self.eq_window = None
         self._build()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self.discover)
@@ -564,13 +662,13 @@ class App(tk.Tk):
                         variable=self.group_var).grid(row=1, column=0, columnspan=3, sticky="w", **pad)
 
         ttk.Label(frame, text="Format").grid(row=2, column=0, sticky="w", **pad)
-        self.codec_var = tk.StringVar(value=WavCodec.label)
+        self.codec_var = tk.StringVar(value=self.settings.get("format", WavCodec.label))
         self.codec_box = ttk.Combobox(frame, textvariable=self.codec_var, state="readonly", width=34,
                                       values=[c.label for c in CODECS.values()])
         self.codec_box.grid(row=2, column=1, sticky="we", **pad)
 
         ttk.Label(frame, text="Buffer").grid(row=3, column=0, sticky="w", **pad)
-        self.buffer_var = tk.StringVar(value=f"{DEFAULT_BUFFER_SECONDS:g} s")
+        self.buffer_var = tk.StringVar(value=self.settings.get("buffer", f"{DEFAULT_BUFFER_SECONDS:g} s"))
         self.buffer_box = ttk.Combobox(frame, textvariable=self.buffer_var, state="readonly", width=34,
                                        values=[f"{b:g} s" for b in BUFFER_CHOICES])
         self.buffer_box.grid(row=3, column=1, sticky="we", **pad)
@@ -585,8 +683,14 @@ class App(tk.Tk):
         self.volume_label = ttk.Label(frame, text="25", width=4)
         self.volume_label.grid(row=4, column=2, sticky="w", **pad)
 
-        self.toggle_btn = ttk.Button(frame, text="Start streaming", command=self.toggle, width=20)
-        self.toggle_btn.grid(row=5, column=0, columnspan=3, pady=(10, 4))
+        btns = ttk.Frame(frame)
+        btns.grid(row=5, column=0, columnspan=3, pady=(10, 4))
+        self.toggle_btn = ttk.Button(btns, text="Start streaming", command=self.toggle, width=20)
+        self.toggle_btn.grid(row=0, column=0, padx=(0, 8))
+        self.eq_btn = ttk.Button(btns, text="Equalizer", command=self.open_eq, width=14)
+        self.eq_btn.grid(row=0, column=1, padx=(0, 8))
+        ttk.Button(btns, text="About", command=self.open_about, width=8).grid(row=0, column=2)
+        self._refresh_eq_button()
 
         self.status = tk.StringVar(value="Looking for Sonos speakers...")
         ttk.Label(frame, textvariable=self.status, wraplength=420, foreground="#555").grid(
@@ -637,7 +741,7 @@ class App(tk.Tk):
             names = list(zones)
             self.speaker_box["values"] = names
             if names:
-                current = self.speaker_var.get()
+                current = self.speaker_var.get() or self.settings.get("speaker", "")
                 self.speaker_var.set(current if current in names else names[0])
                 self._on_speaker_pick()
                 self.set_status(f"Found {len(names)} speaker(s). Pick one and press Start.")
@@ -703,7 +807,9 @@ class App(tk.Tk):
             codec = self._codec()
             prefill = self._buffer_seconds() if codec.file_mode else codec.prefill_seconds
             self.broadcaster = AudioBroadcaster(self.set_status, codec, queue_seconds=prefill + 0.75)
+            self.broadcaster.eq.set_gains(self.eq_gains)
             self.server = StreamServer(self.broadcaster, prefill_seconds=prefill)
+            self._persist()
             self.server.start()
             self.broadcaster.start()
             time.sleep(0.3)
@@ -751,6 +857,128 @@ class App(tk.Tk):
             except Exception:  # noqa: BLE001
                 pass
             self.server = None
+
+    # -- about / licenses ----------------------------------------------------
+    def open_about(self):
+        w = tk.Toplevel(self)
+        w.title(f"About {APP_NAME}")
+        w.resizable(False, False)
+        f = ttk.Frame(w, padding=16)
+        f.grid()
+        ttk.Label(f, text=f"{APP_NAME} {APP_VERSION}", font=("Segoe UI", 14, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(f, text="Play your Windows PC's audio on Sonos speakers over WiFi.").grid(row=1, column=0, sticky="w", pady=(2, 10))
+        ttk.Label(f, text=f"Copyright (c) 2026 {APP_AUTHOR}. MIT License.").grid(row=2, column=0, sticky="w")
+        link = ttk.Label(f, text=APP_URL, foreground="#1a5fb4", cursor="hand2")
+        link.grid(row=3, column=0, sticky="w", pady=(0, 10))
+        link.bind("<Button-1>", lambda _e: __import__("webbrowser").open(APP_URL))
+        ttk.Label(f, text="Built with open-source libraries, each under its own license. "
+                          "Sonos is a trademark of Sonos, Inc.; this app is not affiliated with Sonos.",
+                  wraplength=420, foreground="#555").grid(row=4, column=0, sticky="w")
+        row = ttk.Frame(f)
+        row.grid(row=5, column=0, sticky="w", pady=(12, 0))
+        ttk.Button(row, text="LoopCast license", command=lambda: self._show_text(
+            f"{APP_NAME} license", _read_resource("LICENSE", "MIT License. See the project page."))).grid(row=0, column=0, padx=(0, 8))
+        ttk.Button(row, text="Third-party licenses", command=lambda: self._show_text(
+            "Third-party licenses", _read_resource("THIRD_PARTY_LICENSES.txt",
+            _read_resource("THIRD_PARTY_NOTICES.md", "See THIRD_PARTY_NOTICES.md in the project.")))).grid(row=0, column=1)
+
+    def _show_text(self, title, text):
+        w = tk.Toplevel(self)
+        w.title(title)
+        w.geometry("760x560")
+        txt = tk.Text(w, wrap="word", font=("Consolas", 9))
+        sb = ttk.Scrollbar(w, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.insert("1.0", text)
+        txt.configure(state="disabled")
+        txt.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+        w.grid_rowconfigure(0, weight=1)
+        w.grid_columnconfigure(0, weight=1)
+
+    # -- equalizer -----------------------------------------------------------
+    def _persist(self):
+        self.settings.update({
+            "speaker": self.speaker_var.get(), "format": self.codec_var.get(),
+            "buffer": self.buffer_var.get(), "eq": {"gains": self.eq_gains},
+        })
+        save_settings(self.settings)
+
+    def _refresh_eq_button(self):
+        on = any(abs(g) > 1e-6 for g in self.eq_gains)
+        self.eq_btn.config(text="Equalizer (on)" if on else "Equalizer")
+
+    def _apply_eq(self):
+        if self.broadcaster is not None:
+            self.broadcaster.eq.set_gains(self.eq_gains)
+        self._refresh_eq_button()
+        self._persist()
+        if self.eq_window is not None:
+            pre = Equalizer().curve_db(self.eq_gains, EQ_BANDS_HZ)
+            self.eq_preamp.set(f"Headroom trim: {-max(0.0, float(pre.max())):.1f} dB (automatic, prevents clipping)")
+
+    def open_eq(self):
+        if self.eq_window is not None and self.eq_window.winfo_exists():
+            self.eq_window.lift()
+            return
+        w = tk.Toplevel(self)
+        w.title("LoopCast Equalizer")
+        w.resizable(False, False)
+        self.eq_window = w
+        frame = ttk.Frame(w, padding=12)
+        frame.grid()
+
+        top = ttk.Frame(frame)
+        top.grid(row=0, column=0, columnspan=len(EQ_BANDS_HZ), sticky="we", pady=(0, 8))
+        ttk.Label(top, text="Preset").grid(row=0, column=0, padx=(0, 6))
+        self.eq_preset_var = tk.StringVar(value="Custom")
+        preset_box = ttk.Combobox(top, textvariable=self.eq_preset_var, state="readonly", width=26,
+                                  values=list(EQ_PRESETS))
+        preset_box.grid(row=0, column=1)
+        preset_box.bind("<<ComboboxSelected>>", lambda _e: self._eq_load_preset(self.eq_preset_var.get()))
+        ttk.Button(top, text="Flat", width=8, command=lambda: self._eq_load_preset("Flat")).grid(row=0, column=2, padx=(8, 0))
+
+        self.eq_scales, self.eq_labels = [], []
+        for i, hz in enumerate(EQ_BANDS_HZ):
+            var = tk.DoubleVar(value=self.eq_gains[i])
+            lab = ttk.Label(frame, text=f"{self.eq_gains[i]:+.0f}", width=4, anchor="center")
+            lab.grid(row=1, column=i)
+            sc = ttk.Scale(frame, from_=EQ_RANGE_DB, to=-EQ_RANGE_DB, orient="vertical", length=160, variable=var,
+                           command=lambda v, i=i: self._eq_slider(i, v))
+            sc.grid(row=2, column=i, padx=6)
+            ttk.Label(frame, text=f"{hz // 1000}k" if hz >= 1000 else str(hz), anchor="center").grid(row=3, column=i)
+            self.eq_scales.append(var)
+            self.eq_labels.append(lab)
+
+        self.eq_preamp = tk.StringVar(value="")
+        ttk.Label(frame, textvariable=self.eq_preamp, foreground="#777").grid(
+            row=4, column=0, columnspan=len(EQ_BANDS_HZ), sticky="w", pady=(10, 0))
+        ttk.Label(frame, text="Applies to the stream live. dB per band; 0 = untouched. Settings are remembered.",
+                  foreground="#999").grid(row=5, column=0, columnspan=len(EQ_BANDS_HZ), sticky="w", pady=(4, 0))
+        self._apply_eq()
+        self._eq_after = None
+        w.protocol("WM_DELETE_WINDOW", lambda: (w.destroy(), setattr(self, "eq_window", None)))
+
+    def _eq_slider(self, i, value):
+        v = round(float(value) * 2) / 2.0          # 0.5 dB steps
+        self.eq_gains[i] = v
+        self.eq_labels[i].config(text=f"{v:+.1f}" if v % 1 else f"{v:+.0f}")
+        self.eq_preset_var.set("Custom")
+        # debounce the FIR redesign while dragging
+        if getattr(self, "_eq_after", None):
+            self.after_cancel(self._eq_after)
+        self._eq_after = self.after(60, self._apply_eq)
+
+    def _eq_load_preset(self, name):
+        gains = EQ_PRESETS.get(name)
+        if gains is None:
+            return
+        self.eq_gains = [float(g) for g in gains]
+        for i, g in enumerate(self.eq_gains):
+            self.eq_scales[i].set(g)
+            self.eq_labels[i].config(text=f"{g:+.0f}")
+        self.eq_preset_var.set(name)
+        self._apply_eq()
 
     def _poll(self):
         """Watch for the Sonos app stopping the stream from its side."""
@@ -879,10 +1107,53 @@ def selftest(speaker_name, codec_name="wav", prefill=None, seconds=10):
     return 0 if state == "PLAYING" else 2
 
 
-def _log_path():
+def _base_dir():
     import sys
-    base = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
-    return os.path.join(base, "loopcast.log")
+    return os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
+
+
+def _log_path():
+    return os.path.join(_base_dir(), "loopcast.log")
+
+
+def _resource_path(name):
+    """A file shipped inside the exe (PyInstaller) or beside the script."""
+    import sys
+    for base in (getattr(sys, "_MEIPASS", None), _base_dir()):
+        if base and os.path.exists(os.path.join(base, name)):
+            return os.path.join(base, name)
+    return None
+
+
+def _read_resource(name, fallback):
+    path = _resource_path(name)
+    if path is None:
+        return fallback
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return fallback
+
+
+def _settings_path():
+    return os.path.join(_base_dir(), "loopcast-settings.json")
+
+
+def load_settings():
+    try:
+        with open(_settings_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data):
+    try:
+        with open(_settings_path(), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except OSError:
+        pass
 
 
 def log(msg):

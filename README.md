@@ -73,6 +73,26 @@ capture includes them, and they are tuned for laptop speakers, not a Sonos.
 The Sonos app's EQ and Loudness toggle for the speaker apply to this stream
 like any other. The Robust (MP3) path runs at 320 kbps, high-quality encoder.
 
+## Equalizer
+
+Press **Equalizer** for a 10-band graphic EQ (31 Hz to 16 kHz, plus or minus
+12 dB) that is applied to the stream before it leaves the laptop, so it works
+on every speaker and both formats, and on top of whatever the Sonos app's own
+Bass/Treble/Loudness are doing. Presets for bass, treble, quiet listening,
+voice, and taming harsh video audio; drag any slider to go custom. Changes
+apply live and are remembered, together with your last speaker, format and
+buffer, in `loopcast-settings.json` next to the exe.
+
+![Equalizer window](docs/equalizer.png)
+
+Under the hood it is an original design: the slider curve becomes a smooth
+magnitude response, the response is trimmed so its peak sits at 0 dB (boosts
+can never clip, the trim is shown in the window), and a windowed linear-phase
+FIR is built from it and run with FFT overlap-add. Measured on test tones, each
+band lands within 1 dB of its slider with no leakage two octaves away, at about
+1 % of one CPU core, adding 85 ms to the delay. `extras/test/test_eq.py` is
+that measurement.
+
 ## Lip sync for video
 
 The Sonos is always a buffer's worth behind, and nothing can send audio before

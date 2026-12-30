@@ -16,3 +16,6 @@ loopcast.log
 
 # test artefacts
 extras/test/*.png
+
+# per-user settings
+loopcast-settings.json
