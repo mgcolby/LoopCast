@@ -43,7 +43,7 @@ except Exception:  # noqa: BLE001  (pycaw is Windows-only; keep the rest importa
     AudioUtilities = None
 
 APP_NAME = "LoopCast"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 APP_AUTHOR = "Michael Colby"
 APP_URL = "https://github.com/mgcolby/LoopCast"
 HTTP_PORT = 5555
@@ -888,7 +888,12 @@ class App(tk.Tk):
                 try:
                     target.stop()
                 except Exception:  # noqa: BLE001
-                    pass
+                    z = self._rebind_target(target)
+                    if z is not None:
+                        try:
+                            z.stop()
+                        except Exception:  # noqa: BLE001
+                            pass
         finally:
             self._teardown()
             self.after(0, lambda: self.toggle_btn.config(text="Start streaming", state="normal"))
@@ -1029,6 +1034,31 @@ class App(tk.Tk):
         self.eq_preset_var.set(name)
         self._apply_eq()
 
+    def _rebind_target(self, old):
+        """A speaker that dropped off WiFi often comes back with a new IP. Find it again by name."""
+        try:
+            found = soco.discover(timeout=5) or set()
+        except Exception:  # noqa: BLE001
+            found = set()
+        for z in found:
+            if z.player_name == old.player_name:
+                if z.ip_address != old.ip_address:
+                    log(f"rebind: {old.player_name} moved {old.ip_address} -> {z.ip_address} (speaker rejoined the network)")
+                else:
+                    log(f"rebind: {old.player_name} reachable again at {z.ip_address}")
+                # refresh every reference we hold
+                if self.zone is not None and self.zone.player_name == old.player_name:
+                    self.zone = z
+                for k, v in list(self.zones.items()):
+                    if v.player_name == old.player_name:
+                        self.zones[k] = z
+                play = getattr(self, "_play", None)
+                if play and play[0].player_name == old.player_name:
+                    self._play = (z, play[1], play[2])
+                return z
+        log(f"rebind: {old.player_name} not found on the network right now")
+        return None
+
     def _measure_delay(self, target, bc):
         """Right after a play command: poll fast, and at the first PLAYING take the audio
         the speaker has pulled but not yet played. That is the delay the viewer hears."""
@@ -1101,7 +1131,26 @@ class App(tk.Tk):
             elif state == "PAUSED_PLAYBACK":
                 self.set_status(f"{target.player_name} is paused. Press play in the Sonos app or Start again.")
         except Exception as exc:  # noqa: BLE001
-            log(f"poll error: {exc!r}")
+            name = type(exc).__name__
+            now = time.monotonic()
+            if now - getattr(self, "_last_rebind", 0) > 10:
+                self._last_rebind = now
+                log(f"poll: {name} talking to the speaker; looking for it again")
+                bc = self.broadcaster
+                play = getattr(self, "_play", None)
+                if play is not None and bc is not None and bc.running:
+                    self.set_status(f"{play[0].player_name} dropped off the network; looking for it...")
+                    z = self._rebind_target(play[0])
+                    if z is not None:
+                        try:
+                            st = z.get_current_transport_info().get("current_transport_state")
+                            if st != "PLAYING":
+                                log(f"resume: {z.player_name} is {st} after rejoining, re-issuing play")
+                                bc.measured_delay_s = None
+                                z.play_uri(play[1], title=f"{APP_NAME} - Laptop Audio", force_radio=play[2])
+                                threading.Thread(target=self._measure_delay, args=(z, bc), daemon=True).start()
+                        except Exception as exc2:  # noqa: BLE001
+                            log(f"resume after rebind failed: {exc2!r}")
 
     def on_close(self):
         if self.streaming:
