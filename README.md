@@ -49,6 +49,21 @@ Sonos player's buffer, and you choose how much:
 Breaking up? Stop, raise Buffer one step, Start. If the speaker stops on its
 own, LoopCast restarts the stream automatically.
 
+### Grouped speakers
+
+In a Sonos group one speaker is the leader: it is the only one that pulls the
+stream, and it re-sends a copy to every other member over WiFi. The leader is
+whichever speaker you started the group from in the Sonos app. If that happens
+to be the speaker with the weakest WiFi, the whole group breaks up while a
+single speaker would have been fine.
+
+With "Let the best-connected speaker lead the group" checked (the default),
+LoopCast measures every member's link when you press Start and, if the current
+leader is clearly the worst, rebuilds the group so the strongest speaker leads.
+Ties and small differences keep your grouping as it is. The measurement and the
+choice are written to loopcast.log. The Robust (MP3) format also helps groups:
+each member receives a fifth of the data of WAV.
+
 ## Sound quality
 
 The WAV path is lossless: the Sonos receives exactly the 48 kHz 16-bit mix

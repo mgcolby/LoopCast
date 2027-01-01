@@ -43,7 +43,7 @@ except Exception:  # noqa: BLE001  (pycaw is Windows-only; keep the rest importa
     AudioUtilities = None
 
 APP_NAME = "LoopCast"
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.5.0"
 APP_AUTHOR = "Michael Colby"
 APP_URL = "https://github.com/mgcolby/LoopCast"
 HTTP_PORT = 5555
@@ -666,6 +666,47 @@ def local_ip_for(target_ip):
         s.close()
 
 
+def link_quality(ip, samples=12, timeout=0.6, port=1400):
+    """How healthy the path to one speaker is right now: (lost fraction 0..1, median round trip ms).
+    Measured with TCP connects to the speaker's own control port: needs no admin rights, sees the
+    same WiFi hop the audio takes, and a lost probe is a lost probe (no ICMP guesswork)."""
+    rtts, lost = [], 0
+    for _ in range(samples):
+        t0 = time.monotonic()
+        try:
+            with socket.create_connection((ip, port), timeout=timeout):
+                rtts.append((time.monotonic() - t0) * 1000.0)
+        except OSError:
+            lost += 1
+        time.sleep(0.1)
+    rtts.sort()
+    return lost / samples, (rtts[len(rtts) // 2] if rtts else float("inf"))
+
+
+def pick_group_leader(members, coordinator, measure=link_quality):
+    """Measure every speaker in a group at the same time. Returns (best, report) where report is
+    [(zone, loss, ms), ...]. Best = fewest lost probes, then lowest round trip. The current
+    leader keeps the job unless someone is clearly better: 10 points less loss, or less than
+    half the round trip. Marginal wins are not worth regrouping for."""
+    results = {}
+
+    def probe(z):
+        results[z.uid] = measure(z.ip_address)
+
+    threads = [threading.Thread(target=probe, args=(z,), daemon=True) for z in members]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    report = [(z,) + tuple(results.get(z.uid, (1.0, float("inf")))) for z in members]
+    cur = next((r for r in report if r[0].uid == coordinator.uid), None)
+    top = min(report, key=lambda r: (r[1], r[2]))
+    if cur is None or top[0].uid == cur[0].uid:
+        return coordinator, report
+    clearly_better = cur[1] > top[1] + 0.1 or cur[2] > top[2] * 2 + 20
+    return (top[0] if clearly_better else coordinator), report
+
+
 def stream_uri(codec, ip, port=HTTP_PORT):
     return f"{codec.uri_scheme}://{ip}:{port}{codec.path}"
 
@@ -704,9 +745,14 @@ class App(tk.Tk):
         self.speaker_box.bind("<<ComboboxSelected>>", lambda _e: self._on_speaker_pick())
         ttk.Button(frame, text="Rescan", command=self.discover, width=8).grid(row=0, column=2, **pad)
 
+        chk = ttk.Frame(frame)
+        chk.grid(row=1, column=0, columnspan=3, sticky="w", **pad)
         self.group_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frame, text="Play on the whole Sonos group this speaker belongs to",
-                        variable=self.group_var).grid(row=1, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Checkbutton(chk, text="Play on the whole Sonos group this speaker belongs to",
+                        variable=self.group_var).grid(row=0, column=0, sticky="w")
+        self.lead_var = tk.BooleanVar(value=bool(self.settings.get("best_leader", True)))
+        ttk.Checkbutton(chk, text="Let the best-connected speaker lead the group (links measured at Start)",
+                        variable=self.lead_var).grid(row=1, column=0, sticky="w", pady=(4, 0))
 
         ttk.Label(frame, text="Format").grid(row=2, column=0, sticky="w", **pad)
         self.codec_var = tk.StringVar(value=self.settings.get("format", WavCodec.label))
@@ -826,10 +872,45 @@ class App(tk.Tk):
         if self.zone is None:
             return None
         if self.group_var.get():
-            return self.zone.group.coordinator
+            group = self.zone.group
+            if self.lead_var.get():
+                return self._best_leader(group)
+            return group.coordinator
         if not self.zone.is_coordinator:
             self.zone.unjoin()
         return self.zone
+
+    def _best_leader(self, group):
+        """The group leader is the only speaker that pulls the stream, and it re-sends a copy to
+        every member over WiFi. If the weakest link leads, the whole group drops. Measure, and
+        hand the lead to the strongest speaker when the current one is clearly worse."""
+        coord = group.coordinator
+        members = [m for m in group.members if getattr(m, "is_visible", True)]
+        if len(members) < 2:
+            return coord
+        self.set_status("Measuring each grouped speaker's WiFi link...")
+        best, report = pick_group_leader(members, coord)
+        desc = ", ".join(f"{z.player_name} {loss * 100:.0f}% loss {ms:.0f} ms" if ms != float("inf")
+                         else f"{z.player_name} unreachable"
+                         for z, loss, ms in sorted(report, key=lambda r: r[0].player_name))
+        if best.uid == coord.uid:
+            log(f"leader: {desc} -> {coord.player_name} keeps leading")
+            return coord
+        log(f"leader: {desc} -> {best.player_name} leads instead of {coord.player_name}")
+        self.set_status(f"Regrouping so {best.player_name} leads (best WiFi link)...")
+        try:
+            best.unjoin()
+        except Exception as exc:  # noqa: BLE001
+            log(f"leader: {best.player_name} could not leave the group: {type(exc).__name__}")
+            return coord
+        for z in members:
+            if z.uid != best.uid:
+                try:
+                    z.join(best)
+                except Exception as exc:  # noqa: BLE001
+                    log(f"leader: {z.player_name} could not join {best.player_name}: {type(exc).__name__}")
+        time.sleep(1.0)
+        return best
 
     # -- start / stop --------------------------------------------------------
     def toggle(self):
@@ -881,10 +962,14 @@ class App(tk.Tk):
         threading.Thread(target=self._stop_worker, daemon=True).start()
 
     def _stop_worker(self):
+        play = getattr(self, "_play", None)
         self._play = None
         try:
             if self.zone is not None:
-                target = self.zone.group.coordinator if self.group_var.get() else self.zone
+                if play is not None:
+                    target = play[0]
+                else:
+                    target = self.zone.group.coordinator if self.group_var.get() else self.zone
                 try:
                     target.stop()
                 except Exception:  # noqa: BLE001
@@ -955,6 +1040,7 @@ class App(tk.Tk):
         self.settings.update({
             "speaker": self.speaker_var.get(), "format": self.codec_var.get(),
             "buffer": self.buffer_var.get(), "eq": {"gains": self.eq_gains},
+            "best_leader": bool(self.lead_var.get()),
         })
         save_settings(self.settings)
 
